@@ -1,12 +1,30 @@
-# CogSpace: Unleashing Spatial Intelligence in MLLMs via Decoupled Cognitive Agent
+# 🧠 CogSpace: Unleashing Spatial Intelligence in MLLMs via Decoupled Cognitive Agent
 
-📖**[Paper](https://arxiv.org/abs/XXXX.XXXXX)**
+📖 **[Paper](https://arxiv.org/abs/XXXX.XXXXX)**
 
-CogSpace is a 3D spatial-reasoning agent framework for Multimodal Large Language Models (MLLMs). It deeply decouples three cognitive stages — **perception, reasoning, and computation** — so the language model focuses on high-level planning while a deterministic geometric engine handles the 3D math. The pipeline accepts a video scene + a spatial VQA question and outputs the predicted answer option.
+CogSpace is a human-cognition-inspired 3D spatial-reasoning agent framework built upon Multimodal Large Language Models (MLLMs). It deeply decouples **perception, reasoning, and computation**. The interactively constructed **Spatial Mirror** provides an external, globally consistent, metric-level 3D representation, while **spatial cognitive primitives** abstract low-level geometry into reusable reasoning abilities. Given a video scene and a spatial VQA question, the pipeline outputs the predicted answer. With motion-aware, spatially uniform keyframe sampling for effective multi-view observation, CogSpace achieves highly competitive results across several benchmarks.
 
 ---
 
-## Method
+## 📰 News
+
+- 🎉 **[Dec. 2026]** Our paper has been accepted by the **AAAI 2027 Main Technical Track**. We warmly welcome questions, feedback, and discussions through GitHub Issues!
+
+---
+
+## 📑 Contents
+
+- [Method](#method)
+- [Engineering Highlights](#engineering-highlights)
+- [Getting Started](#getting-started)
+- [Main Results](#main-results)
+- [Discussion](#discussion)
+- [Citation](#citation)
+- [License](#license)
+
+---
+
+## 🔬 Method
 
 ![CogSpace Pipeline](assets/image.png)
 
@@ -14,7 +32,20 @@ The pipeline is implemented as a **LangGraph state machine** (`workflow/`). GPU-
 
 ---
 
-## Getting Started
+## 🛠️ Engineering Highlights
+
+CogSpace is not only a research prototype; it is also designed to make a multi-model agent pipeline easier to run, inspect, and extend.
+
+- **Explicit workflow orchestration.** The complete process is organized as a LangGraph state machine in `workflow/`. The control flow is visible in one place, and each stage can be modified or replaced independently.
+- **Shared-GPU model serving.** Pi3X, SAM3, and Orient-Anything-V2 run as isolated Ray Serve deployments in `entrypoint/serve_models.py`. Each deployment is configured with a fractional GPU allocation, allowing vision services to coexist on one GPU while keeping their model-loading logic separate.
+- **Interchangeable LLM backends.** `llm_config.py` wraps cloud APIs and local vLLM servers behind the same OpenAI-compatible client. Model settings can be managed through environment variables.
+- **Inspectability by default.** Reconstruction arrays, selected keyframes, segmentation masks, instance geometry, generated pseudocode, and executable scripts are all saved as intermediate artifacts. Users can inspect the pipeline stage by stage rather than treating the agent as a black box.
+
+---
+
+## 🚀 Getting Started
+
+The demo targets Linux and Python 3.10+. A CUDA-capable GPU is recommended. You will need either a DashScope/OpenAI-compatible API key for the default cloud mode or a locally served model through vLLM.
 
 ### 1. Clone this repository and vendored subprojects
 
@@ -49,13 +80,13 @@ pip install --force-reinstall "git+https://github.com/huggingface/transformers.g
 
 Place all weights under `ckpt/` in the project root:
 
-| Model                        | Where to get it                                                                                   | Local path                     |
-| ---------------------------- | ------------------------------------------------------------------------------------------------- | ------------------------------ |
-| **SAM3** (gated)       | Request access at[facebook/sam3](https://huggingface.co/facebook/sam3), then download              | `ckpt/sam3/`                 |
-| **Pi3X**               | [yyfz233/Pi3X](https://huggingface.co/yyfz233/Pi3X) — place manually                              | `ckpt/pi3x/`                 |
-| **Orient-Anything-V2** | [Viglong/OriAnyV2_ckpt](https://huggingface.co/Viglong/OriAnyV2_ckpt) — place manually            | `ckpt/orianyv2/`             |
-| **DINOv2**             | Auto-downloaded (backbone shared by Pi3X and OrientV2)                                            | HF cache                       |
-| **Depth Anything V3**  | [LiheYoung/depth-anything-v3](https://huggingface.co/LiheYoung) — only needed for `query_depth` | set via`set_da3_model_dir()` |
+| Model                        | Where to get it                                                                                   | Local path                                             |
+| ---------------------------- | ------------------------------------------------------------------------------------------------- | ------------------------------------------------------ |
+| **SAM3** (gated)       | Request access at [facebook/sam3](https://huggingface.co/facebook/sam3), then download             | `ckpt/sam3/`                                         |
+| **Pi3X**               | [yyfz233/Pi3X](https://huggingface.co/yyfz233/Pi3X) — place manually                              | `ckpt/pi3x/`                                         |
+| **Orient-Anything-V2** | [Viglong/OriAnyV2_ckpt](https://huggingface.co/Viglong/OriAnyV2_ckpt) — place manually            | `ckpt/orianyv2/demo_ckpts/rotmod_realrotaug_best.pt` |
+| **DINOv2**             | Auto-downloaded (backbone shared by Pi3X and OrientV2)                                            | HF cache                                               |
+| **Depth Anything V3**  | [LiheYoung/depth-anything-v3](https://huggingface.co/LiheYoung) — only needed for `query_depth` | Set via `set_da3_model_dir()`                        |
 
 ### 4. Configure the LLM
 
@@ -77,35 +108,57 @@ The pipeline uses `qwen3.5-plus` in API mode by default. Override with `LLM_CHAT
 
 ### 5. Run
 
-A bundled ARKitScenes test case (scene `41069025`, question id `957`) is pre-configured in `entrypoint/run_graph.py` with raw frames already under `raw_frames/`.
+A bundled ARKitScenes test case (scene `41069025`, question id `957`) is pre-configured in `entrypoint/run_graph.py`. Its raw frames are provided in `raw_frames/raw_frames.zip`; extract them from the project root before the first run:
 
 ```bash
+unzip raw_frames/raw_frames.zip
 python START.py run
 ```
 
-This single command starts a Ray head node, deploys all three vision models on Ray Serve, and runs the full LangGraph inference pipeline. For other operations (deploy-only, run-only, local LLM, stop), see `python START.py --help`.
+The second command starts a Ray head node, deploys all three vision models on Ray Serve, and runs the full LangGraph inference pipeline.
+
+Other useful commands:
+
+```bash
+python START.py deploy-models  # Deploy services and keep them alive
+python START.py run-only       # Run inference when services are already available
+python START.py stop           # Stop Ray and vLLM services
+```
+
+Run `python START.py --help` for all options, including local LLM configuration.
 
 ---
 
-## Main Results
+## 📊 Main Results
+
+We evaluate CogSpace on seven benchmarks—VSI-Bench, MindCube-tiny, MMSI-Bench, BLINK, 3DSRBench, RoboSpatial, and CV-Bench—covering numerical reasoning, multi-view understanding, relative direction, object localization, orientation, and general 3D understanding. CogSpace achieves competitive and balanced performance compared with open-source MLLMs, proprietary models, 3D-specific models, and other spatial agents.
 
 ![Experimental Results](assets/exp.png)
 
 ---
 
-## Citation
+## 💬 Discussion
+
+We welcome questions, ideas, and reproducibility feedback through GitHub Issues. Discussions about new spatial tasks, alternative models, and extensions of the agent workflow are also very welcome.
+
+We thank GPT for helping us create and polish this project. We also encourage you to explore and run CogSpace with the assistance of your favorite AI tools. If you are developing a new spatial agent or adapting the pipeline to your own data, we hope this repository gives you a friendly and practical starting point for further development.
+
+---
+
+## 📝 Citation
+
+If CogSpace is useful for your research or applications, please consider citing our paper:
 
 ```bibtex
-@article{cogspace2026,
-  title   = {CogSpace: Unleashing Spatial Intelligence in MLLMs via Decoupled Cognitive Agent},
-  author  = {},
-  journal = {arXiv preprint arXiv:XXXX.XXXXX},
-  year    = {2026}
+@inproceedings{cogspace2027,
+  title     = {CogSpace: Unleashing Spatial Intelligence in MLLMs via Decoupled Cognitive Agent},
+  booktitle = {Proceedings of the AAAI Conference on Artificial Intelligence},
+  year      = {2027}
 }
 ```
 
 ---
 
-## License
+## 📄 License
 
 This project is released under the [MIT License](LICENSE). The vendored third-party code retains its original licenses.
