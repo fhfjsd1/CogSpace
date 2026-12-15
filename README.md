@@ -1,6 +1,6 @@
 # 🧠 CogSpace: Unleashing Spatial Intelligence in MLLMs via Decoupled Cognitive Agent
 
-📖 **[Paper](https://arxiv.org/abs/XXXX.XXXXX)**
+📖 **[Paper](http://arxiv.org/abs/2612.20859)**
 
 CogSpace is a human-cognition-inspired 3D spatial-reasoning agent framework built upon Multimodal Large Language Models (MLLMs). It deeply decouples **perception, reasoning, and computation**. The interactively constructed **Spatial Mirror** provides an external, globally consistent, metric-level 3D representation, while **spatial cognitive primitives** abstract low-level geometry into reusable reasoning abilities. Given a video scene and a spatial VQA question, the pipeline outputs the predicted answer. With motion-aware, spatially uniform keyframe sampling for effective multi-view observation, CogSpace achieves highly competitive results across several benchmarks.
 
