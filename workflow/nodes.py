@@ -160,7 +160,7 @@ def recall_node(state: GraphState) -> Dict[str, Any]:
                     "mask": res["mask"],
                     "bbox": res["bbox"],
                     "mask_area": res["mask_area"],
-                    "image_size_hw": res.get("image_size_hw", [1024, 1024]) # Mock or return from model
+                    "image_size_hw": list(res["mask"].shape[:2]),
                 })
         
         if new_dets:
@@ -224,7 +224,7 @@ def codegen_node(state: GraphState) -> Dict[str, Any]:
         question_data=state["question_data"],
         instances=state["instances"],
         api_key=state["api_key"],
-        model_name="qwen3.5-plus",
+        category_hint=state["question_data"].get("demo_hint"),
     )
     
     if pseudocode:
@@ -251,7 +251,6 @@ def execute_node(state: GraphState) -> Dict[str, Any]:
             api_key=state["api_key"],
             script_output_dir=script_output_dir,
             mirror_json_path=state["instance_output_path"],
-            model_name="qwen3.5-plus",
         )
         if pred:
             print(f"\nFINAL RESULT: {pred}\n")

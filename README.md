@@ -1,6 +1,6 @@
 # 🧠 CogSpace: Unleashing Spatial Intelligence in MLLMs via Decoupled Cognitive Agent
 
-📖 **[Paper](http://arxiv.org/abs/2612.20859)**
+📖 **[Paper](https://arxiv.org/abs/2612.20859)**
 
 CogSpace is a human-cognition-inspired 3D spatial-reasoning agent framework built upon Multimodal Large Language Models (MLLMs). It deeply decouples **perception, reasoning, and computation**. The interactively constructed **Spatial Mirror** provides an external, globally consistent, metric-level 3D representation, while **spatial cognitive primitives** abstract low-level geometry into reusable reasoning abilities. Given a video scene and a spatial VQA question, the pipeline outputs the predicted answer. With motion-aware, spatially uniform keyframe sampling for effective multi-view observation, CogSpace achieves highly competitive results across several benchmarks.
 
@@ -47,10 +47,10 @@ CogSpace is not only a research prototype; it is also designed to make a multi-m
 
 The demo targets Linux and Python 3.10+. A CUDA-capable GPU is recommended. You will need either a DashScope/OpenAI-compatible API key for the default cloud mode or a locally served model through vLLM.
 
-### 1. Clone this repository and vendored subprojects
+### 1. Get the source code
 
 ```bash
-git clone https://github.com/<your-org>/CogSpace.git
+git clone https://github.com/fhfjsd1/CogSpace.git
 cd CogSpace
 
 # Pi3X — multi-view 3D reconstruction
@@ -104,7 +104,7 @@ export DASHSCOPE_API_KEY=sk-your-key-here   # or OPENAI_API_KEY for OpenAI
 # export VLLM_MODEL_PATH=/path/to/your/model
 ```
 
-The pipeline uses `qwen3.5-plus` in API mode by default. Override with `LLM_CHAT_MODEL`, `LLM_CODE_MODEL`, `LLM_VLM_MODEL`. In local mode every call uses the single model named by `VLLM_MODEL_NAME`.
+In API mode, planning and code generation default to `qwen3.5-plus`. Point recall and instance selection use `qwen-vl-plus`. If you use another API provider, set `LLM_CHAT_MODEL`, `LLM_CODE_MODEL`, and `LLM_VLM_MODEL` to model IDs it supports. Use `LLM_API_BASE_URL` for a custom endpoint. In local mode every call uses the single model named by `VLLM_MODEL_NAME`.
 
 ### 5. Run
 
@@ -139,9 +139,11 @@ We evaluate CogSpace on seven benchmarks—VSI-Bench, MindCube-tiny, MMSI-Bench,
 
 ## 💬 Discussion
 
-We welcome questions, ideas, and reproducibility feedback through GitHub Issues. Discussions about new spatial tasks, alternative models, and extensions of the agent workflow are also very welcome.
+We refactored our experimental code into this demo to show how CogSpace works in practice. It covers engineering details we left out of the [paper](https://arxiv.org/abs/2612.20859). Before release, we tested the demo on a small set of examples. We adjusted some settings to make the demo more reliable. The paper describes the settings and results for the benchmark evaluations.
 
-We thank GPT for helping us create and polish this project. We also encourage you to explore and run CogSpace with the assistance of your favorite AI tools. If you are developing a new spatial agent or adapting the pipeline to your own data, we hope this repository gives you a friendly and practical starting point for further development.
+Whether you are adapting the pipeline to your own data or building a new spatial agent, we hope this repository gives you a friendly and practical starting point for further development. We welcome questions, bug reports, and ideas for new tasks in [GitHub Issues](https://github.com/fhfjsd1/CogSpace/issues). Pull requests are welcome too!
+
+We thank GPT for helping us create and polish this project.
 
 ---
 

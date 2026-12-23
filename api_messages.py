@@ -9,20 +9,30 @@ Switch via environment variable: export LLM_MODE=local
 Or programmatically: from llm_config import get_llm_client, get_llm_config
 """
 
+import base64
 import json
 import os
 import re
 import subprocess
 import time
+from io import BytesIO
 from typing import Optional
 
 from openai import OpenAI
+from PIL import Image
 from llm_config import get_llm_client, get_llm_config, resolve_model_name
 
 
 # ============================================================
 # Shared helpers
 # ============================================================
+
+
+def _chat_options(model: str) -> Optional[dict]:
+    """Keep Qwen-specific options out of requests to other backends."""
+    if model.lower().rsplit("/", 1)[-1].startswith("qwen"):
+        return {"enable_thinking": False}
+    return None
 
 
 def _extract_code_block(text: str) -> Optional[str]:
@@ -57,7 +67,7 @@ def get_perception_proposal(
     question_data: dict,
     api_key: str,
     sampled_frames_dir: str = "",
-    api_base_url: str = "https://dashscope.aliyuncs.com/compatible-mode/v1",
+    api_base_url: Optional[str] = None,
 ) -> list:
     """Ask LLM to propose perception targets (entity labels) for the question.
 
@@ -65,7 +75,7 @@ def get_perception_proposal(
         question_data: Question dict with 'question', 'options'.
         api_key: LLM API key.
         sampled_frames_dir: Path to sampled frames directory (used to count views).
-        api_base_url: API base URL (legacy param; overridden by llm_config in local mode).
+        api_base_url: Optional endpoint override. Defaults to the configured backend.
 
     Returns:
         List of entity label strings to be segmented by SAM3.
@@ -112,7 +122,7 @@ Generate perception proposals strictly as simulated tool calls in standard JSON 
   ]
 }"""
 
-    options_text = "\n".join(question_data.get("options", []))
+    options_text = "\n".join(question_data.get("options") or [])
     num_views = max(_count_sampled_frames(sampled_frames_dir), 1)
     views_tokens = " ".join(f"<view_{i+1}>" for i in range(num_views))
     user_prompt = f"""[Views]
@@ -133,7 +143,7 @@ Generate perception proposals strictly as simulated tool calls in standard JSON 
             model=model,
             messages=messages,
             temperature=0.0,
-            extra_body={"enable_thinking": False},
+            extra_body=_chat_options(model),
         )
 
         msg_content = response.choices[0].message.content.strip()
@@ -184,18 +194,19 @@ def infer_point_for_missing_label(
     """Use VLM to infer a 2D point for a missing label in a single frame.
 
     Returns:
-        [x, y] in [0, 1000] range, or None if object not found in frame.
+        [x, y] in original image pixels for SAM3, or None if no valid point.
     """
-    import base64
-
     with open(image_path, "rb") as f:
-        b64 = base64.b64encode(f.read()).decode("utf-8")
+        image_bytes = f.read()
+    with Image.open(BytesIO(image_bytes)) as image:
+        width, height = image.size
+    b64 = base64.b64encode(image_bytes).decode("utf-8")
 
     prompt = f"""[Views]
 <view_1>
 
 [Task]
-Given the query '{label}', for each frame, detect and localize the visual content described by the given textual query. If the visual content does not exist in a frame, skip that frame. Output ONLY a targeted point coordinate `[x, y]` inside the object in standard JSON format where x and y are integers in [0, 1000].
+Locate one point inside {json.dumps(label)} in this frame. Return only JSON matching the example below. Normalize x and y independently to integers in [0, 1000], with [0, 0] at the top left and [1000, 1000] at the bottom right. If the object is absent, return {{"tool_calls": []}}.
 
 [Output JSON Schema Example]
 {{
@@ -205,9 +216,9 @@ Given the query '{label}', for each frame, detect and localize the visual conten
       "function": {{
         "name": "OP_perceive",
         "arguments": {{
-          "instance_id": ,
+          "instance_id": 1,
           "entity": {{
-            "name": "{label}",
+            "name": {json.dumps(label)},
             "kind": "object"
           }},
           "hint2d": {{
@@ -230,28 +241,54 @@ Given the query '{label}', for each frame, detect and localize the visual conten
                 {"type": "image_url", "image_url": {"url": f"data:image/jpeg;base64,{b64}"}},
             ],
         }],
+        # Demo-only default decoding for recall. Benchmark inference used temperature 0.
         max_tokens=256,
     )
 
-    text = response.choices[0].message.content.strip()
+    text = (response.choices[0].message.content or "").strip()
+    point = _parse_point_hint(text)
+    if point is None:
+        return None
 
-    # Try parsing as tool_calls JSON first
+    # SAM3 rescales source pixels to its input resolution. Convert the VLM's
+    # 0–1000 coordinates once here and keep the inclusive endpoint in bounds.
+    return [
+        min(int(v * size / 1000), size - 1)
+        for v, size in zip(point, (width, height))
+    ]
+
+
+def _parse_point_hint(text: str) -> Optional[list]:
+    """Accept the tool response and the bare [x, y] used by some VLMs."""
     block = _extract_json_block(text)
-    if block:
-        try:
-            obj = json.loads(block)
-            for call in obj.get("tool_calls", []):
-                args = call["function"]["arguments"]
-                if isinstance(args, str):
-                    args = json.loads(args)
-                hint2d = args.get("hint2d", {})
-                if hint2d.get("type") == "point":
-                    val = hint2d.get("value")
-                    if isinstance(val, list) and len(val) == 2:
-                        return val
-        except (json.JSONDecodeError, KeyError, TypeError):
-            pass
+    if not block:
+        block = re.sub(r"^```(?:json)?\s*|\s*```$", "", text, flags=re.IGNORECASE)
+    try:
+        obj = json.loads(block)
+    except json.JSONDecodeError:
+        return None
 
+    def valid(point):
+        return (
+            isinstance(point, list)
+            and len(point) == 2
+            and all(type(v) in (int, float) and 0 <= v <= 1000 for v in point)
+        )
+
+    if valid(obj):
+        return obj
+    if not isinstance(obj, dict) or not isinstance(obj.get("tool_calls"), list):
+        return None
+    for call in obj["tool_calls"]:
+        try:
+            args = call["function"]["arguments"]
+            if isinstance(args, str):
+                args = json.loads(args)
+            hint = args["hint2d"]
+            if hint["type"] == "point" and valid(hint["value"]):
+                return hint["value"]
+        except (json.JSONDecodeError, KeyError, TypeError):
+            continue
     return None
 
 
@@ -273,8 +310,8 @@ def generate_pseudocode(
     question_data: dict,
     instances: list,
     api_key: str,
-    api_base_url: str = "https://dashscope.aliyuncs.com/compatible-mode/v1",
-    model_name: str = "qwen3.5-plus",
+    api_base_url: Optional[str] = None,
+    model_name: Optional[str] = None,
     category_hint: Optional[str] = None,
 ) -> Optional[str]:
     """Stage 5: Generate tool-augmented pseudocode for spatial reasoning.
@@ -292,7 +329,7 @@ def generate_pseudocode(
     """
     cfg = get_llm_config()
     client = get_llm_client(mode=None, api_key=api_key or None, base_url=api_base_url)
-    model = resolve_model_name(model_name)
+    model = resolve_model_name(model_name or cfg.default_chat_model)
 
     # System persona
     system_prompt = (
@@ -315,23 +352,23 @@ Egocentric Reference Frame: Once initialized, the system relies on an egocentric
 
 [Tool 1] get_entity(identifier)
 
-Input: identifier (string, either a unique entity_id, a generic label_name like "chair", or a camera view like "view1" or "image_1" indicating the camera at a specific frame).
-Output: A single Entity object or a list of Entity objects containing:
+Input: A string containing an instance ID or a label from the entity candidates. Use IDs for repeated labels.
+Output: A single Entity object containing:
 position: 3D center coordinates.
 orientation: 3D unit vector indicating facing direction.
 size: 3D bounding box dimensions (length, width, height) (applicable only to objects).
 area: Footprint area (specific to rooms).
 Usage: Must be called first to retrieve information before referencing any entity.
 
-[Tool 2] query_depth(pixel_xy)
+[Tool 2] query_depth(pixel_xy, image_path)
 
-Input: pixel_xy (list of two integers [x, y]).
+Input: pixel_xy (list of two integers [x, y]) and the path to the image. Use only when a path is supplied.
 Output: Depth value at the specified pixel coordinates in meters.
 Usage: Fetch 2D-to-3D depth information for target pixels from the visual observation (used only for single-image inputs).
 
 [Tool 3] distance(A, B, mode="center")
 
-Input: A, B (Entity or 3D positions) and mode ("center" or "closest").
+Input: A, B (entity identifiers or 3D positions) and mode ("center" or "closest").
 Output: Euclidean distance between A and B in meters.
 Usage: Calculate the distance between two Entity or locations. Useful for deciding "closer/further" relationships, distance comparison, or thresholding. If the mode parameter is not provided, it defaults to "center".
 
@@ -354,27 +391,25 @@ Usage: Executes a rotational transformation around the gravity axis within the c
 [Tool 6] look_top_down()
 
 Input: None.
-Output: None.
+Output: A dictionary with the world origin and projected entities in local [right, forward] coordinates.
 Usage: Projects the current 3D spatial representation onto a Top-Down (Bird's Eye View) plane to construct a 2D cognitive map for planar spatial relationship queries.
 
 
-[Tool 7] get_relative_direction(entity)
+[Tool 7] relative_direction(entity)
 
-Input: entity (an Entity object).
+Input: entity (an identifier or an Entity object).
 Output: A structured Direction dictionary containing:
 left_or_right: "left", "right", or "center"
 front_or_back: "front", "back", or "center"
 up_or_down: "up", "down", or "level"
 four_directions: "front", "back", "left", or "right"
-angle: Rotational angle relative to the current egocentric x-axis.
+angle: Degrees clockwise from the current forward direction (+y).
 Usage: Calculates the relative spatial placement and orientation angle constraints of the target entity explicitly reliant on the current egocentric view."""
 
     # Build entity candidates summary
     entity_summary = build_entity_summary(instances)
 
-    options_text = "\n".join(question_data.get("options", []))
-
-    category_hint ="forward direction is from stove to sofa"
+    options_text = "\n".join(question_data.get("options") or [])
 
     parts = [
         "[Task]",
@@ -409,7 +444,7 @@ Usage: Calculates the relative spatial placement and orientation angle constrain
         "- If options are provided, ensure the calculated result is explicitly mapped to A/B/C/D.",
         "- Keep comments concise while writing the pseudocode.",
         "- Ensure required tool calls are explicit. Do not call any tools outside the specified list.",
-        "- Ensure view orientations are established (via set_egocentric_view) before relative directions are queried (via get_relative_direction).",
+        "- Ensure view orientations are established (via set_egocentric_view) before relative directions are queried (via relative_direction).",
         "- Ensure reference frame handling (world coordinate vs. local coordinate) is logically valid.",
         "- Ensure view rotations and coordinate movements are handled separately and correctly.",
         "- Keep the exact scene naming convention for views and objects as provided.",
@@ -428,7 +463,7 @@ Usage: Calculates the relative spatial placement and orientation angle constrain
             messages=messages,
             temperature=0.0,
             max_tokens=2048,
-            extra_body={"enable_thinking": False},
+            extra_body=_chat_options(model),
         )
 
         raw_text = response.choices[0].message.content.strip()
@@ -480,7 +515,9 @@ def _extract_pred_from_stdout(stdout: str) -> Optional[str]:
     """Extract the predicted answer from 'Pred: XXX' line."""
     for line in stdout.split("\n"):
         if line.startswith("Pred:"):
-            return line.replace("Pred:", "").strip()
+            pred = line.removeprefix("Pred:").strip()
+            if pred and pred != "{ans}":
+                return pred
     return None
 
 
@@ -491,8 +528,8 @@ def rewrite_and_execute(
     api_key: str,
     script_output_dir: str,
     mirror_json_path: str,
-    api_base_url: str = "https://dashscope.aliyuncs.com/compatible-mode/v1",
-    model_name: str = "qwen3.5-plus",
+    api_base_url: Optional[str] = None,
+    model_name: Optional[str] = None,
     max_attempts: int = MAX_REWRITE_ATTEMPTS,
 ) -> Optional[str]:
     """Stage 6: Rewrite pseudocode into executable Python and run it.
@@ -514,7 +551,7 @@ def rewrite_and_execute(
     """
     cfg = get_llm_config()
     client = get_llm_client(mode=None, api_key=api_key or None, base_url=api_base_url)
-    model = resolve_model_name(model_name)
+    model = resolve_model_name(model_name or cfg.default_code_model)
 
     system_prompt = (
         "You are an expert Python developer specialized in converting spatial reasoning pseudocode into robust, executable Python scripts."
@@ -540,13 +577,13 @@ You can use "numpy", "scipy", "math", and other standard Python libraries.
 [Implementation Rules]
 1. Begin with imports: `from spatial_tools import *` and `import json`.
 2. Initialize the scene by calling `load_spatial_mirror(r\"{mirror_json_path}\")` — this loads all entities from the mirror.json file into the global state. DO NOT try to manually populate entities.
-3. After initialization, call tool functions directly: `get_entity("entity_name")`, `set_egocentric_view(origin, forward)`, `get_relative_direction("entity_name")`, etc. These functions operate on the global state.
+3. After initialization, call tool functions directly: `get_entity("entity_name")`, `set_egocentric_view(origin, forward)`, `relative_direction("entity_name")`, etc. These functions operate on the global state.
 4. `get_entity(identifier)` returns a dict with keys: name, instance_id, position (list), orientation (list or None), size (list), area (float).
 5. `set_egocentric_view(origin, forward)` takes origin as [x,y,z] list and forward as [x,y,z] list. It modifies the global state in-place.
 6. `turn(direction)` takes a string like "left", "right", "back". It modifies the global state in-place.
-7. `get_relative_direction(entity)` takes an entity identifier string and returns a dict with keys: left_or_right, front_or_back, up_or_down, four_directions, angle.
+7. `relative_direction(entity)` takes an entity identifier or dictionary and returns a dict with keys: left_or_right, front_or_back, up_or_down, four_directions, angle.
 8. For multiple-choice, ensure the calculated result is mapped to A/B/C/D and the final printed prediction is a single clean label token.
-9. Output ONLY the Python code block (starting with ```python). Print the result EXACTLY as: print(f"Pred: {{{{ans}}}}").
+9. Output ONLY the Python code block (starting with ```python). Print the result EXACTLY as: print(f"Pred: {{ans}}").
 
 --- Inputs ---
 PSEUDOCODE TO REWRITE:
@@ -572,7 +609,7 @@ PSEUDOCODE TO REWRITE:
                 "- Do NOT try to manually initialize entities — always use `load_spatial_mirror(path)`.\n"
                 "- Add defensive checks when accessing dictionary fields or optional values.\n"
                 "- Ensure the script deterministically computes the final answer and prints exactly\n"
-                f'  `print(f"Pred: {{{{ans}}}}")`.\n\n'
+                f'  `print(f"Pred: {{ans}}")`.\n\n'
                 "Now rewrite the full script from scratch addressing the errors above. "
                 "Output ONLY one complete python code block (```python ... ```). Do not include any analysis."
             )
@@ -589,9 +626,10 @@ PSEUDOCODE TO REWRITE:
                     {"role": "system", "content": system_prompt},
                     {"role": "user", "content": user_prompt},
                 ],
+                # Demo-only setting for more reliable code generation. Experiments used 0.
                 temperature=0.1,
                 max_tokens=4096,
-                extra_body={"enable_thinking": False},
+                extra_body=_chat_options(model),
             )
             content = response.choices[0].message.content.strip()
         except Exception as e:
@@ -621,7 +659,7 @@ PSEUDOCODE TO REWRITE:
                 print(f"  [Code] Pred: {pred}")
                 return pred
             else:
-                print(f"  [Code] Script ran (rc=0) but no 'Pred:' line found in stdout.")
+                print(f"  [Code] Script ran (rc=0) but no usable 'Pred:' line was found.")
                 print(f"  [Code] stdout: {stdout[:500]}")
         else:
             print(f"  [Code] Attempt {attempt_idx} failed (rc={rc}).")
@@ -672,7 +710,6 @@ def judge_best_instance(
     Returns:
         {"keep_instance_id": int, "reason": str} or None on failure.
     """
-    import base64
 
     system_prompt = (
         "You are an instance quality judge. "
@@ -687,9 +724,9 @@ def judge_best_instance(
         f"[Task Guidelines]\n"
         f"- [Task]: Choose exactly ONE most reliable instance for the object label "
         f"based on the numerical ID annotations. Only judge segmentation instance quality.\n"
-        "[Rules]"
+        "[Rules]\n"
         f"- Candidates belong to the same label. You must pick exactly one instance. Since the target might be ambiguous or the candidates may contain segmentation errors of the wrong category, you must compare the candidates and select the one that is the most correct and salient.\n"
-        f"- Pick exactly one appropriate instance ID.\n"
+        "- Put the selected badge ID in hint2d.value. The outer instance_id identifies the call.\n"
         f"- Remove obvious duplicate, noisy, or fragmented instances. "
         f"Prefer candidates with relatively better bounding box alignment.\n"
         f"- Return JSON only.\n\n"
@@ -704,7 +741,7 @@ def judge_best_instance(
         f'        "arguments": {{\n'
         f'          "instance_id": 1,\n'
         f'          "entity": {{\n'
-        f'            "name": "{label}",\n'
+        f'            "name": {json.dumps(label)},\n'
         f'            "kind": "object"\n'
         f'          }},\n'
         f'          "hint2d": {{\n'
@@ -753,10 +790,11 @@ def judge_best_instance(
                         args = json.loads(args)
                     hint2d = args.get("hint2d", {})
                     if hint2d.get("type") == "tag":
-                        return {
-                            "keep_instance_id": int(args.get("instance_id", hint2d.get("value", 0))),
-                            "reason": reason,
-                        }
+                        # The tag is drawn on the candidate. The call ID may differ.
+                        badge = str(hint2d.get("value", "")).strip()
+                        for candidate in candidate_summary:
+                            if str(candidate["instance_id"]) == badge and candidate.get("rendered", True):
+                                return {"keep_instance_id": int(badge), "reason": reason}
             except (json.JSONDecodeError, KeyError, TypeError, ValueError):
                 pass
         return None

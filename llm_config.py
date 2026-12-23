@@ -39,7 +39,7 @@ class LLMConfig:
     api_base_url: str = "https://dashscope.aliyuncs.com/compatible-mode/v1"
 
     # --- Local vLLM settings ---
-    vllm_base_url: str = "http://127.0.0.1:8000/v1"
+    vllm_base_url: str = "http://127.0.0.1:8100/v1"
     vllm_api_key: str = "dummy"  # vLLM doesn't need a real key
 
     # --- Local vLLM model name ---
@@ -48,7 +48,7 @@ class LLMConfig:
     # Example: "Qwen/Qwen2.5-7B-Instruct"
     vllm_model_name: str = "local-model"
 
-    # Default model names per task category (used in API mode; these are real API model IDs)
+    # API defaults chosen for a stable demo. See the paper for benchmark backends.
     default_chat_model: str = "qwen3.5-plus"
     default_code_model: str = "qwen3.5-plus"
     default_vlm_model: str = "qwen-vl-plus"
@@ -66,14 +66,15 @@ def _load_env_config() -> LLMConfig:
     cfg.mode = os.environ.get("LLM_MODE", "api").lower().strip()
 
     # API credentials
-    cfg.api_key = os.environ.get("DASHSCOPE_API_KEY", "") or os.environ.get("OPENAI_API_KEY", "")
-    cfg.api_base_url = os.environ.get(
-        "LLM_API_BASE_URL",
-        "https://dashscope.aliyuncs.com/compatible-mode/v1",
-    )
+    cfg.api_key = os.environ.get("DASHSCOPE_API_KEY", "")
+    if not cfg.api_key and os.environ.get("OPENAI_API_KEY"):
+        cfg.api_key = os.environ["OPENAI_API_KEY"]
+        cfg.api_base_url = "https://api.openai.com/v1"
+    cfg.api_base_url = os.environ.get("LLM_API_BASE_URL", cfg.api_base_url)
 
     # Local vLLM endpoint
-    cfg.vllm_base_url = os.environ.get("VLLM_BASE_URL", "http://127.0.0.1:8000/v1")
+    port = os.environ.get("VLLM_SERVE_PORT", "8100")
+    cfg.vllm_base_url = os.environ.get("VLLM_BASE_URL", f"http://127.0.0.1:{port}/v1")
     cfg.vllm_model_name = os.environ.get("VLLM_MODEL_NAME", "local-model")
 
     # Override defaults via env

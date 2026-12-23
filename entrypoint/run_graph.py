@@ -4,13 +4,14 @@ import ray
 import sys
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
-from llm_config import print_llm_status
+from llm_config import get_llm_config, print_llm_status
 from workflow.graph import build_workflow
 
 def main():
-    api_key = os.environ.get("DASHSCOPE_API_KEY", "")
+    cfg = get_llm_config()
+    api_key = cfg.vllm_api_key if cfg.mode == "local" else cfg.api_key
     if not api_key:
-        print("Please set DASHSCOPE_API_KEY environment variable. Cannot call API unconditionally without it.")
+        print("Set DASHSCOPE_API_KEY or OPENAI_API_KEY for cloud inference.")
         return
 
     # Try connecting to Ray (assumes `ray start --head` or `serve.start()` is already running)
@@ -24,13 +25,17 @@ def main():
     print_llm_status()
     app = build_workflow()
 
-    # Define initial state matching demo.py ID 957
+    # Bundled VSI-Bench example (ID 957). Its demo frames are sampled at 1 fps
+    # before keyframe selection. Algorithm 1 in the paper starts at 3 fps.
     sample_data = {
         "id": 957,
         "dataset": "arkitscenes",
         "scene_name": "41069025",
         "question_type": "object_rel_direction_hard",
         "question": "If I am standing by the stove and facing the sofa, is the tv to my front-left, front-right, back-left, or back-right?\nThe directions refer to the quadrants of a Cartesian plane (if I am standing at the origin and facing along the positive y-axis).",
+        # This cue stabilizes the bundled demo. The reported experiments used
+        # no per-example tuning. Omit this field for other questions.
+        "demo_hint": "forward direction is from stove to sofa",
         "options": [
             "A. front-left",
             "B. back-right",

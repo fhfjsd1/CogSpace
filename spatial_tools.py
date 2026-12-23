@@ -290,7 +290,7 @@ def _resolve_entity(identifier: str) -> EntityRecord:
 
     Accepts:
       - entity_id as string, e.g. "1"
-      - label name, e.g. "stove", "Sofa"
+      - label name, e.g. "chair", "Lamp"
       - camera view like "view1", "image_1" (raises for now — no camera entities)
     """
     target = _normalize_text(identifier)
@@ -520,11 +520,11 @@ def set_egocentric_view(
     # Build orthonormal basis:
     #   +y = forward (horizontal projection for gravity alignment)
     #   +z = world up (0, 0, 1)
-    #   +x = right = z × y
+    #   +x = right = y × z (right-handed, so +y facing gives +x right)
     forward_h = _v3_normalize((forward[0], forward[1], 0.0))
     world_up = (0.0, 0.0, 1.0)
-    right = _v3_normalize(_v3_cross(world_up, forward_h))
-    up = _v3_normalize(_v3_cross(forward_h, right))
+    right = _v3_normalize(_v3_cross(forward_h, world_up))
+    up = _v3_normalize(_v3_cross(right, forward_h))
 
     _state.ego = EgocentricFrame(
         origin=origin,
@@ -586,7 +586,7 @@ def turn(direction: str) -> None:
         0.0,
     )
     # Recompute up for consistency
-    new_up = _v3_normalize(_v3_cross(new_fwd, new_rgt))
+    new_up = _v3_normalize(_v3_cross(new_rgt, new_fwd))
 
     _state.ego.forward = _v3_normalize(new_fwd)
     _state.ego.right = _v3_normalize(new_rgt)
@@ -609,8 +609,8 @@ def look_top_down() -> Dict[str, Any]:
         BEV map dict with:
           - origin: [x, y] origin of the BEV frame
           - entities: list of projected entity dicts with
-              name, position [x, y], orientation [x, y], size [l, w]
-          - scale_m_per_unit: scale factor (meters per coordinate unit)
+              name, local position [x, y], original world_position [x, y, z],
+              orientation [x, y], size [l, w]
     """
     if _state.ego.is_set:
         ox, oy = _state.ego.origin[0], _state.ego.origin[1]
@@ -641,6 +641,7 @@ def look_top_down() -> Dict[str, Any]:
             "name": rec.label,
             "instance_id": rec.instance_id,
             "position": [round(lx, 4), round(ly, 4)],
+            "world_position": _v3_to_list(rec.centroid),
             "orientation": [round(ori_2d[0], 4), round(ori_2d[1], 4)] if ori_2d else None,
             "size": [round(rec.size[0], 4), round(rec.size[1], 4)],
         })
@@ -683,14 +684,12 @@ def relative_direction(
         rec = _resolve_entity(entity)
         target_pos = rec.centroid
     elif isinstance(entity, dict):
-        pos = entity.get("position")
+        # BEV positions already include a translation and rotation. Reproject
+        # the world point once, even if the observer has turned since then.
+        pos = entity.get("world_position", entity.get("position"))
         if pos is None:
             raise ValueError("entity dict must contain 'position'")
-        # Support 2D [x, y] from BEV projection (z=0)
-        if len(pos) == 2:
-            target_pos = (float(pos[0]), float(pos[1]), 0.0)
-        else:
-            target_pos = _as_vec3(pos)
+        target_pos = _as_vec3(pos)
     else:
         raise TypeError(f"entity must be str or dict, got {type(entity)}")
 
